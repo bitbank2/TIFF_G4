@@ -511,9 +511,9 @@ static uint32_t TIFFLONG(unsigned char *p, int bMotorola)
     uint32_t l;
 
     if (bMotorola)
-        l = *p * 0x1000000 + *(p+1) * 0x10000 + *(p+2) * 0x100 + *(p+3); // big endian
+        l = ((uint32_t)*p << 24) | ((uint32_t)*(p+1) << 16) | ((uint32_t)*(p+2) << 8) | (uint32_t)*(p+3); // big endian
     else
-        l = *p + *(p+1) * 0x100 + *(p+2) * 0x10000 + *(p+3) * 0x1000000; // little endian
+        l = (uint32_t)*p | ((uint32_t)*(p+1) << 8) | ((uint32_t)*(p+2) << 16) | ((uint32_t)*(p+3) << 24); // little endian
     return l;
 } /* TIFFLONG() */
 //
@@ -1342,6 +1342,7 @@ int Decode_one_line(TIFFIMAGE *pPage)
 {
     signed int a0, a0_c, a0_p, b1;
     int16_t *pCur, *pRef, *RefFlips, *CurFlips;
+    int16_t *pCurEnd, *pRefEnd;
     int xsize, tot_run, tot_run1 = 0;
     int32_t sCode;
     uint32_t lBits;
@@ -1350,6 +1351,8 @@ int Decode_one_line(TIFFIMAGE *pPage)
 
     pCur = CurFlips = pPage->pCur;
     pRef = RefFlips = pPage->pRef;
+    pCurEnd = CurFlips + MAX_IMAGE_WIDTH;
+    pRefEnd = RefFlips + MAX_IMAGE_WIDTH;
     ulBits = pPage->ulBits;
     ulBitOff = pPage->ulBitOff;
     pBuf = pPage->pBuf;
@@ -1361,6 +1364,11 @@ int Decode_one_line(TIFFIMAGE *pPage)
     
     while (a0 < xsize)   /* Decode this line */
        {
+       if (pRef >= pRefEnd || pCur + 2 >= pCurEnd)
+          {
+          pPage->iError = TIFF_DECODE_ERROR;
+          goto pilreadg4z;
+          }
        if (ulBitOff > (REGISTER_WIDTH-8)) // need at least 7 unused bits
           {
           pBuf += (ulBitOff >> 3);
@@ -1389,8 +1397,13 @@ int Decode_one_line(TIFFIMAGE *pPage)
                 if (pRef == RefFlips)
                    pRef += 2;
                 pRef--;
-                while (a0 >= *pRef)
+                while (pRef < pRefEnd && a0 >= *pRef)
                    pRef += 2;
+                if (pRef >= pRefEnd)
+                   {
+                   pPage->iError = TIFF_DECODE_ERROR;
+                   goto pilreadg4z;
+                   }
                 a0_c = 1-a0_c; /* color change */
                 break;
 
@@ -1402,8 +1415,13 @@ int Decode_one_line(TIFFIMAGE *pPage)
                 a0 += sCode & 7;      /* A0 = B1 + x */
                 if (b1 != xsize && a0 < xsize)
                    {
-                   while (a0 >= *pRef)
+                   while (pRef < pRefEnd && a0 >= *pRef)
                       pRef += 2;
+                   if (pRef >= pRefEnd)
+                      {
+                      pPage->iError = TIFF_DECODE_ERROR;
+                      goto pilreadg4z;
+                      }
                    }
                 if (a0 > xsize)
                    a0 = xsize;
@@ -1457,12 +1475,24 @@ int Decode_one_line(TIFFIMAGE *pPage)
                 *pCur++ = a0;
                 a0 += tot_run1;
                 if (a0 < xsize)
-                   while (a0 >= *pRef)
+                   {
+                   while (pRef < pRefEnd && a0 >= *pRef)
                       pRef += 2;
+                   if (pRef >= pRefEnd)
+                      {
+                      pPage->iError = TIFF_DECODE_ERROR;
+                      goto pilreadg4z;
+                      }
+                   }
                 *pCur++ = a0;
                 break;
 
              case 0x30: /* Pass code */
+                if (pRef + 2 > pRefEnd)
+                   {
+                   pPage->iError = TIFF_DECODE_ERROR;
+                   goto pilreadg4z;
+                   }
                 pRef++;         /* A0 = B2, iRef+=2 */
                 a0 = *pRef++;
                 break;
